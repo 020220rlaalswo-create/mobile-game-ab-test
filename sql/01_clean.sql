@@ -1,14 +1,26 @@
 -- 01_clean.sql : raw -> analysis-ready users
 -- raw_users / raw_sessions / raw_purchases are registered by src/02_analysis.py
 
--- 1) exact duplicate rows removed, missing country labelled (not dropped)
+-- 1) one row per user_id; prefer nonmissing country, then deterministic tie-breaks
 CREATE OR REPLACE TABLE users_dedup AS
-SELECT DISTINCT
+SELECT
     user_id,
-    CAST(install_date AS DATE)      AS install_date,
-    variant, platform, channel,
-    COALESCE(country, 'Unknown')    AS country
-FROM raw_users;
+    CAST(install_date AS DATE) AS install_date,
+    variant,
+    platform,
+    channel,
+    COALESCE(country, 'Unknown') AS country
+FROM raw_users
+QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY user_id
+    ORDER BY
+        CASE WHEN country IS NOT NULL THEN 0 ELSE 1 END,
+        CAST(install_date AS DATE),
+        variant,
+        platform,
+        channel,
+        country
+) = 1;
 
 -- 2) bot-like accounts: average rounds per active day far above any human range
 --    (threshold chosen after inspecting the distribution, see README "Data quality")
