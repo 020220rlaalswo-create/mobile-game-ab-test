@@ -78,6 +78,14 @@ um_all = con.execute(
     "SELECT * FROM user_metrics_full_all"
 ).df()
 
+# SQL table-name substitution also renames the revenue column alias.
+# Restore the original metric name so both cohorts share one schema.
+if "revenue_14d_all" in um_all.columns:
+    um_all = um_all.rename(columns={"revenue_14d_all": "revenue_14d"})
+assert "revenue_14d" in um_all.columns, (
+    f"Missing revenue metric in all-users analysis: {um_all.columns.tolist()}"
+)
+
 assert len(um_all) == um_all["user_id"].nunique()
 assert len(um) == um["user_id"].nunique()
 assert set(um["user_id"]).issubset(set(um_all["user_id"]))
