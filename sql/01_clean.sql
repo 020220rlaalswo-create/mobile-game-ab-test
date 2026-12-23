@@ -21,3 +21,10 @@ HAVING AVG(rounds) > 150;
 CREATE OR REPLACE TABLE users_final AS
 SELECT * FROM users_dedup
 WHERE user_id NOT IN (SELECT user_id FROM bot_users);
+
+-- 3) Sensitivity analysis: include all randomized users
+-- Keep users_final unchanged for the existing filtered analysis.
+CREATE OR REPLACE TABLE users_all AS
+SELECT *
+FROM users_dedup;
+
