@@ -166,7 +166,7 @@ def sensitivity_summary(df, label):
     b = df.loc[df.variant == "B", "revenue_14d"].to_numpy()
 
     # Welch's t-test for a two-sided ARPU comparison.
-    # Bootstrap CI can be added in a later refinement.
+    # Compare its t-based interval with a percentile bootstrap interval below.
     arpu_test = stats.ttest_ind(b, a, equal_var=False)
     arpu_diff = float(b.mean() - a.mean())
     arpu_se = np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
@@ -178,6 +178,17 @@ def sensitivity_summary(df, label):
         )
     )
     arpu_margin = stats.t.ppf(0.975, arpu_df) * arpu_se
+
+    # Independent, reproducible percentile bootstrap for the ARPU difference.
+    # Resample users within each randomized arm (not individual purchases).
+    boot_rng = np.random.default_rng(20261223)
+    n_boot = 3000
+    boot_diffs = np.empty(n_boot, dtype=float)
+    for i in range(n_boot):
+        boot_a = boot_rng.choice(a, size=len(a), replace=True).mean()
+        boot_b = boot_rng.choice(b, size=len(b), replace=True).mean()
+        boot_diffs[i] = boot_b - boot_a
+    boot_low, boot_high = np.quantile(boot_diffs, [0.025, 0.975])
 
     return {
         "analysis": label,
@@ -196,6 +207,10 @@ def sensitivity_summary(df, label):
         "arpu_ci_low_usd": arpu_diff - arpu_margin,
         "arpu_ci_high_usd": arpu_diff + arpu_margin,
         "arpu_p_value": float(arpu_test.pvalue),
+        "arpu_boot_ci_low_usd": float(boot_low),
+        "arpu_boot_ci_high_usd": float(boot_high),
+        "arpu_boot_n_resamples": n_boot,
+        "arpu_boot_ci_excludes_zero": bool(boot_low > 0 or boot_high < 0),
     }
 
 
@@ -226,7 +241,10 @@ all_users = sensitivity.iloc[1]
 
 print("\nObserved difference between analysis populations (filtered minus all):")
 print(f"Excluded users: {int(all_users['n_total'] - filtered['n_total']):,}")
-print("ARPU sensitivity uses Welch's t-test and t-based 95% CI; main analysis retains bootstrap.")
+print("ARPU sensitivity reports Welch's t-test plus a 3,000-resample percentile bootstrap 95% CI.")
+print("Bootstrap CI excludes zero (filtered / all):",
+      bool(filtered["arpu_boot_ci_excludes_zero"]), "/",
+      bool(all_users["arpu_boot_ci_excludes_zero"]))
 print(
     "D7 lift difference: "
     f"{filtered['d7_diff_pp'] - all_users['d7_diff_pp']:+.4f} pp"
