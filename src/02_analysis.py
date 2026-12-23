@@ -13,6 +13,7 @@ Pipeline
 """
 from pathlib import Path
 import json
+import re
 import numpy as np
 import pandas as pd
 import duckdb
@@ -54,8 +55,6 @@ for f in sorted(SQL.glob("*.sql")):
 um = con.execute("SELECT * FROM user_metrics_full").df()
 curve = con.execute("SELECT * FROM retention_curve").df()
 curve.to_csv(RES / "retention_curve.csv", index=False)
-
-import re
 
 table_map = {
     "users_final": "users_all",
@@ -160,9 +159,17 @@ def sensitivity_summary(df, label):
 
     # Welch's t-test for a two-sided ARPU comparison.
     # Bootstrap CI can be added in a later refinement.
-    arpu_p = stats.ttest_ind(
-        b, a, equal_var=False
-    ).pvalue
+    arpu_test = stats.ttest_ind(b, a, equal_var=False)
+    arpu_diff = float(b.mean() - a.mean())
+    arpu_se = np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
+    arpu_df = (
+        (a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b)) ** 2
+        / (
+            (a.var(ddof=1) / len(a)) ** 2 / (len(a) - 1)
+            + (b.var(ddof=1) / len(b)) ** 2 / (len(b) - 1)
+        )
+    )
+    arpu_margin = stats.t.ppf(0.975, arpu_df) * arpu_se
 
     return {
         "analysis": label,
@@ -172,11 +179,15 @@ def sensitivity_summary(df, label):
         "d7_A": d7["rate_A"],
         "d7_B": d7["rate_B"],
         "d7_diff_pp": d7["diff"] * 100,
+        "d7_ci_low_pp": d7["ci_low"] * 100,
+        "d7_ci_high_pp": d7["ci_high"] * 100,
         "d7_p_value": d7["p_value"],
         "arpu_A": float(a.mean()),
         "arpu_B": float(b.mean()),
-        "arpu_diff_usd": float(b.mean() - a.mean()),
-        "arpu_p_value": float(arpu_p),
+        "arpu_diff_usd": arpu_diff,
+        "arpu_ci_low_usd": arpu_diff - arpu_margin,
+        "arpu_ci_high_usd": arpu_diff + arpu_margin,
+        "arpu_p_value": float(arpu_test.pvalue),
     }
 
 
@@ -205,7 +216,9 @@ print(sensitivity.round(4).to_string(index=False))
 filtered = sensitivity.iloc[0]
 all_users = sensitivity.iloc[1]
 
-print("\nDifference caused by changing the analysis population:")
+print("\nObserved difference between analysis populations (filtered minus all):")
+print(f"Excluded users: {int(all_users['n_total'] - filtered['n_total']):,}")
+print("ARPU sensitivity uses Welch's t-test and t-based 95% CI; main analysis retains bootstrap.")
 print(
     "D7 lift difference: "
     f"{filtered['d7_diff_pp'] - all_users['d7_diff_pp']:+.4f} pp"
