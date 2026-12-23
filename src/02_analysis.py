@@ -55,6 +55,35 @@ um = con.execute("SELECT * FROM user_metrics_full").df()
 curve = con.execute("SELECT * FROM retention_curve").df()
 curve.to_csv(RES / "retention_curve.csv", index=False)
 
+import re
+
+table_map = {
+    "users_final": "users_all",
+    "activity": "activity_all",
+    "user_metrics": "user_metrics_all",
+    "retention_curve": "retention_curve_all",
+    "revenue_14d": "revenue_14d_all",
+    "user_metrics_full": "user_metrics_full_all",
+}
+
+pattern = re.compile(
+    r"\b(" + "|".join(map(re.escape, table_map)) + r")\b"
+)
+
+for sql_name in ["02_retention.sql", "03_monetization.sql"]:
+    sql_text = (SQL / sql_name).read_text(encoding="utf-8")
+    sql_all = pattern.sub(lambda m: table_map[m.group(0)], sql_text)
+    con.execute(sql_all)
+
+um_all = con.execute(
+    "SELECT * FROM user_metrics_full_all"
+).df()
+
+assert len(um_all) == um_all["user_id"].nunique()
+assert len(um) == um["user_id"].nunique()
+assert set(um["user_id"]).issubset(set(um_all["user_id"]))
+
+
 # ----------------------------------------------------------------------------
 # 2. Data quality + SRM
 # ----------------------------------------------------------------------------
@@ -121,12 +150,71 @@ def mean_test(df, col, n_iter=2000):
 
 def mde(p, n, alpha=0.05, power=0.8):
     return (stats.norm.ppf(1 - alpha / 2) + stats.norm.ppf(power)) * np.sqrt(2 * p * (1 - p) / n)
+  
+def sensitivity_summary(df, label):
+    """Compare A/B metrics under a specified exclusion rule."""
+    d7 = prop_test(df, "d7")
+
+    a = df.loc[df.variant == "A", "revenue_14d"].to_numpy()
+    b = df.loc[df.variant == "B", "revenue_14d"].to_numpy()
+
+    # Welch's t-test for a two-sided ARPU comparison.
+    # Bootstrap CI can be added in a later refinement.
+    arpu_p = stats.ttest_ind(
+        b, a, equal_var=False
+    ).pvalue
+
+    return {
+        "analysis": label,
+        "n_A": d7["n_A"],
+        "n_B": d7["n_B"],
+        "n_total": len(df),
+        "d7_A": d7["rate_A"],
+        "d7_B": d7["rate_B"],
+        "d7_diff_pp": d7["diff"] * 100,
+        "d7_p_value": d7["p_value"],
+        "arpu_A": float(a.mean()),
+        "arpu_B": float(b.mean()),
+        "arpu_diff_usd": float(b.mean() - a.mean()),
+        "arpu_p_value": float(arpu_p),
+    }
+
 
 
 # ----------------------------------------------------------------------------
 # 3. Primary metric: retention
 # ----------------------------------------------------------------------------
 ret = {m: prop_test(um, m) for m in ["d1", "d7", "d14"]}
+
+# ------------------------------------------------------------
+# Sensitivity analysis: bot exclusion
+# ------------------------------------------------------------
+sensitivity = pd.DataFrame([
+    sensitivity_summary(um, "Filtered (bot-excluded)"),
+    sensitivity_summary(um_all, "All randomized users"),
+])
+
+sensitivity.to_csv(
+    RES / "sensitivity_bot_exclusion.csv",
+    index=False
+)
+
+print("\n=== BOT EXCLUSION SENSITIVITY ===")
+print(sensitivity.round(4).to_string(index=False))
+
+filtered = sensitivity.iloc[0]
+all_users = sensitivity.iloc[1]
+
+print("\nDifference caused by changing the analysis population:")
+print(
+    "D7 lift difference: "
+    f"{filtered['d7_diff_pp'] - all_users['d7_diff_pp']:+.4f} pp"
+)
+print(
+    "ARPU lift difference: "
+    f"${filtered['arpu_diff_usd'] - all_users['arpu_diff_usd']:+.4f}"
+)
+
 
 # ----------------------------------------------------------------------------
 # 4. Engagement + guardrails
